@@ -1,0 +1,1 @@
+{"name":"post-deploy-flow-checker","private":true,"workspaces":["server"],"scripts":{"dev:server":"npm --workspace server run dev","dev:client":"npm --prefix client run dev","install:all":"npm install && npm --prefix client install","build":"npm --prefix client run build"}}

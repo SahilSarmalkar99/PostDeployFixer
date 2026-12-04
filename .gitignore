@@ -1,0 +1,7 @@
+node_modules
+.env
+.venv
+venv311
+__pycache__
+dist
+.playwright/
