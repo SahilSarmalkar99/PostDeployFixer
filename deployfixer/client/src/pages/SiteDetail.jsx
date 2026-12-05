@@ -1,0 +1,131 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { useParams, Link } from "react-router-dom";
+import { Play, Plus, Copy, ArrowLeft, RefreshCw, Trash2, ChevronDown, ShieldCheck, Eye, EyeOff, Code2, ListPlus } from "lucide-react";
+import api from "../services/api";
+
+const blankStep = () => ({ action: "click", selector: "", value: "", description: "" });
+const starterSteps = [
+  { action: "visit", value: "/", description: "Open the application" },
+  { action: "assert_text", selector: "body", value: "", description: "Verify expected page content" },
+];
+
+export default function SiteDetail() {
+  const { id } = useParams();
+  const [site, setSite] = useState(null), [flows, setFlows] = useState([]), [usage, setUsage] = useState(null);
+  const [name, setName] = useState(""), [description, setDescription] = useState(""), [steps, setSteps] = useState(starterSteps);
+  const [show, setShow] = useState(false), [advanced, setAdvanced] = useState(false), [stepsText, setStepsText] = useState(JSON.stringify(starterSteps, null, 2));
+  const [msg, setMsg] = useState(""), [running, setRunning] = useState(""), [creating, setCreating] = useState(false), [generating, setGenerating] = useState(false), [loading, setLoading] = useState(true);
+  const [auth, setAuth] = useState({ enabled: false, loginUrl: "", username: "", password: "", usernameSelector: "", passwordSelector: "", submitSelector: "", successSelector: "", successText: "", successUrl: "" });
+  const [authSaved, setAuthSaved] = useState(false), [savingAuth, setSavingAuth] = useState(false), [showPassword, setShowPassword] = useState(false), [showAuthAdvanced, setShowAuthAdvanced] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [sr, fr, ur, ar] = await Promise.all([api.get(`/sites/${id}`), api.get(`/sites/${id}/flows`), api.get("/usage").catch(() => null), api.get(`/sites/${id}/auth-config`).catch(() => null)]);
+      setSite(sr.data); setFlows(Array.isArray(fr.data) ? fr.data : []); setUsage(ur?.data || null);
+      if (ar?.data) { setAuth(a => ({ ...a, ...ar.data, username: "", password: "" })); setAuthSaved(Boolean(ar.data.enabled)); }
+    } catch (error) { setMsg(error.response?.data?.message || "Could not load this site."); }
+    finally { setLoading(false); }
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+
+  function updateStep(index, key, value) { setSteps(old => old.map((s, i) => i === index ? { ...s, [key]: value } : s)); }
+  function addStep() { setSteps(old => [...old, blankStep()]); }
+  function removeStep(index) { setSteps(old => old.filter((_, i) => i !== index)); }
+  function openBuilder() { setName(""); setDescription(""); setSteps(starterSteps); setStepsText(JSON.stringify(starterSteps, null, 2)); setAdvanced(false); setShow(true); }
+  async function create(event) {
+    event.preventDefault(); if (creating) return; setCreating(true); setMsg("");
+    try {
+      const finalSteps = advanced ? JSON.parse(stepsText) : steps;
+      if (!Array.isArray(finalSteps) || !finalSteps.length) throw new Error("Add at least one test step.");
+      await api.post(`/sites/${id}/flows`, { name, description, steps: finalSteps });
+      setShow(false); setMsg("Flow created successfully."); await load();
+    } catch (error) { setMsg(error.response?.data?.message || error.message || "Could not create flow."); }
+    finally { setCreating(false); }
+  }
+  async function generate() {
+    if (generating || !description.trim() || !site) return; setGenerating(true); setMsg("");
+    try { const { data } = await api.post("/flows/generate", { siteUrl: site.baseUrl, description: description.trim() }); if (!Array.isArray(data.steps) || !data.steps.length) throw new Error("AI did not return valid steps."); setSteps(data.steps); setStepsText(JSON.stringify(data.steps, null, 2)); setAdvanced(false); setMsg("AI generated steps. Review them before saving."); }
+    catch (error) { setMsg(error.response?.data?.message || "AI generation failed. Check agent configuration."); }
+    finally { setGenerating(false); }
+  }
+  async function run(flowId) {
+    if (running) return; setRunning(flowId); setMsg("Submitting run…");
+    try { const { data } = await api.post(`/flows/${flowId}/run`); setMsg(`Run ${data.run?._id || data.runId || ""} queued.`); await load(); }
+    catch (error) { setMsg(error.response?.data?.message || "Could not start run."); if (error.response?.status === 429) await api.get("/usage").then(r => setUsage(r.data)).catch(() => {}); }
+    finally { setRunning(""); }
+  }
+  async function saveAuth(e) {
+    e.preventDefault(); setSavingAuth(true); setMsg("");
+    try { if (!authSaved && (!auth.username.trim() || !auth.password)) throw new Error("Enter the test username and password before the first save."); const payload = { ...auth }; if (!payload.username) delete payload.username; if (!payload.password) delete payload.password; await api.put(`/sites/${id}/auth-config`, payload); setAuthSaved(Boolean(auth.enabled)); setAuth(a => ({ ...a, username: "", password: "" })); setMsg(auth.enabled ? "Authentication profile saved securely." : "Authentication disabled."); await load(); }
+    catch (error) { setMsg(error.response?.data?.message || "Could not save authentication settings."); }
+    finally { setSavingAuth(false); }
+  }
+  async function copyWebhook() { const url = `${(import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/api$/, "")}/api/webhooks/deploy/${site._id}`; try { await navigator.clipboard.writeText(url); setMsg("Webhook URL copied."); } catch { setMsg(url); } }
+
+  if (loading && !site) return <div className="panel">Loading site…</div>;
+  if (!site) return <div className="panel"><p>{msg || "Site could not be loaded."}</p><button className="secondary" onClick={load}><RefreshCw size={14}/> Retry</button></div>;
+  const field = { width: "100%", marginTop: 6 };
+  const stepTypes = ["visit", "click", "type", "select", "wait", "assert_text", "assert_url"];
+  return <>
+    <Link to="/sites" className="back-link"><ArrowLeft size={15}/> All sites</Link>
+    <div className="page-heading"><div><div className="eyebrow">SITE OVERVIEW</div><h1>{site.name}</h1><p className="muted">{site.baseUrl}</p></div><span className={`status large ${site.status || "unknown"}`}><i/>{site.status || "unknown"}</span></div>
+    {usage && usage.limit !== null && <div className="panel" style={{ marginBottom: 16 }}><div className="section-head"><div><h2>Free plan usage</h2><p className="muted">Weekly browser-flow executions</p></div><b>{usage.executions} / {usage.limit}</b></div><p className="muted">{usage.remaining} executions remaining this week.</p></div>}
+
+    <section className="auth-card">
+      <div className="auth-card-head">
+        <div className="auth-icon"><ShieldCheck size={20}/></div>
+        <div className="auth-head-copy"><div className="eyebrow">OPTIONAL SETUP</div><h2>Login details</h2><p>Let FlowCheck sign in before it tests pages behind your login.</p></div>
+        <span className={`auth-state ${authSaved ? "is-ready" : "is-empty"}`}><i/>{authSaved ? "Saved" : "Not set up"}</span>
+      </div>
+      <form onSubmit={saveAuth} className="auth-form">
+        <label className="auth-toggle"><input type="checkbox" checked={Boolean(auth.enabled)} onChange={e => setAuth(a => ({ ...a, enabled: e.target.checked }))}/><span className="auth-toggle-ui"/><span><b>Use automatic login</b><small>Sign in automatically before every test flow for this site.</small></span></label>
+        {auth.enabled && <>
+          <div className="auth-basic-grid">
+            <div className="auth-field auth-field-wide"><label htmlFor="auth-login-url">Login page address</label><input id="auth-login-url" type="url" required value={auth.loginUrl} onChange={e => setAuth(a => ({ ...a, loginUrl: e.target.value }))} placeholder="https://yourapp.com/login"/><small>Must be on the same website address added to this site.</small></div>
+            <div className="auth-field"><label htmlFor="auth-username">Test email or username</label><input id="auth-username" autoComplete="off" required={!authSaved} value={auth.username} onChange={e => setAuth(a => ({ ...a, username: e.target.value }))} placeholder={authSaved ? "Saved securely — enter to change" : "qa-user@yourcompany.com"}/></div>
+            <div className="auth-field"><label htmlFor="auth-password">Test password</label><div className="auth-password-wrap"><input id="auth-password" autoComplete="new-password" type={showPassword ? "text" : "password"} required={!authSaved} value={auth.password} onChange={e => setAuth(a => ({ ...a, password: e.target.value }))} placeholder={authSaved ? "Saved securely — enter to change" : "Enter test account password"}/><button type="button" className="auth-eye" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword(v => !v)}>{showPassword ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div></div>
+          </div>
+          <div className="auth-auto-note"><ShieldCheck size={16}/><span><b>We'll try to detect the login fields automatically.</b><small>If your login page uses custom fields, open the advanced settings below.</small></span></div>
+          <button type="button" className="auth-advanced-trigger" onClick={() => setShowAuthAdvanced(v => !v)}><span>{showAuthAdvanced ? "Hide advanced settings" : "My login page needs custom selectors"}</span><ChevronDown size={16} style={{ transform: showAuthAdvanced ? "rotate(180deg)" : "none", transition: ".2s" }}/></button>
+          {showAuthAdvanced && <div className="auth-advanced-grid">
+            <div className="auth-field"><label>Username field selector</label><input value={auth.usernameSelector} onChange={e => setAuth(a => ({ ...a, usernameSelector: e.target.value }))} placeholder={'Auto-detect (or input[type="email"])'}/><small>CSS selector for the email or username box.</small></div>
+            <div className="auth-field"><label>Password field selector</label><input value={auth.passwordSelector} onChange={e => setAuth(a => ({ ...a, passwordSelector: e.target.value }))} placeholder={'Auto-detect (or input[type="password"])'}/><small>CSS selector for the password box.</small></div>
+            <div className="auth-field auth-field-wide"><label>Sign-in button selector</label><input value={auth.submitSelector} onChange={e => setAuth(a => ({ ...a, submitSelector: e.target.value }))} placeholder={'Auto-detect (or button[type="submit"])'}/><small>CSS selector for the button that submits the login form.</small></div>
+            <div className="auth-field"><label>After login, expected URL (optional)</label><input value={auth.successUrl} onChange={e => setAuth(a => ({ ...a, successUrl: e.target.value }))} placeholder="/dashboard"/></div>
+            <div className="auth-field"><label>Or expected page text (optional)</label><input value={auth.successText} onChange={e => setAuth(a => ({ ...a, successText: e.target.value }))} placeholder="Welcome back"/></div>
+            <div className="auth-field auth-field-wide"><label>Or visible element selector (optional)</label><input value={auth.successSelector} onChange={e => setAuth(a => ({ ...a, successSelector: e.target.value }))} placeholder="#dashboard or [data-testid='dashboard']"/></div>
+            <p className="auth-advanced-help">You only need to fill in custom selectors if automatic detection doesn't match your login form. Add at least one optional success check if your app's login page stays on the same URL.</p>
+          </div>}
+        </>}
+        <div className="auth-footer"><p><b>Your credentials stay private.</b> Passwords are encrypted by the backend and never returned to the browser after saving. Use a dedicated test account with limited permissions.</p><button className="primary" type="submit" disabled={savingAuth}>{savingAuth ? "Saving…" : auth.enabled ? "Save login setup" : "Save settings"}</button></div>
+      </form>
+    </section>
+
+    <div className="panel webhook-panel"><div><h2>Deploy webhook</h2><p className="muted">Trigger enabled flows after a deployment.</p><code>{(import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/api$/, "")}/api/webhooks/deploy/{site._id}</code></div><button className="secondary" onClick={copyWebhook}><Copy size={15}/> Copy URL</button></div>
+    <div className="section-head standalone"><div><h2>Test flows</h2><p className="muted">Build a user journey with simple step cards—no JSON required.</p></div><button className="primary" onClick={openBuilder}><Plus size={16}/> Create flow</button></div>
+    {msg && <div className="notice">{msg}</div>}
+    {flows.length ? flows.map(flow => <div className="flow-row" key={flow._id}><div className="flow-icon"><Play size={16}/></div><div className="flow-info"><b>{flow.name}</b><small>{flow.description || "No description added"}</small></div><span className="muted">{flow.steps?.length || 0} steps</span><button className="secondary" onClick={() => run(flow._id)} disabled={Boolean(running)}><Play size={14}/> {running === flow._id ? "Queueing…" : "Run now"}</button></div>) : <div className="panel empty-state"><h3>No flows configured</h3><p>Create your first user journey, then run it against the live site.</p><button className="primary" onClick={openBuilder}><Plus size={16}/> Create flow</button></div>}
+
+    {show && <div className="modal-backdrop"><form className="modal" onSubmit={create} style={{ maxWidth: 760, maxHeight: "90vh", overflowY: "auto" }}>
+      <button type="button" className="modal-close" onClick={() => setShow(false)}>×</button><div className="eyebrow">VISUAL FLOW BUILDER</div><h2>Create a test flow</h2>
+      <label>Flow name</label><input required minLength={2} placeholder="Admin login and dashboard check" value={name} onChange={e => setName(e.target.value)}/>
+      <label>Describe the journey (optional)</label><textarea rows="2" placeholder="Example: Sign in and verify the recruiter dashboard loads." value={description} onChange={e => setDescription(e.target.value)}/>
+      <div className="section-head" style={{ marginTop: 18 }}><div><h3>Test steps</h3><p className="muted tiny">{authSaved && auth.enabled ? "Your saved authentication runs before these steps." : "Add the actions the browser should perform."}</p></div><button type="button" className="secondary" onClick={addStep}><ListPlus size={15}/> Add step</button></div>
+      {!advanced && steps.map((step, i) => <div key={i} className="panel" style={{ padding: 12, margin: "10px 0", background: "var(--panel, #fff)" }}>
+        <div className="section-head"><b>Step {i + 1}</b><button type="button" className="secondary" onClick={() => removeStep(i)} disabled={steps.length === 1}><Trash2 size={14}/> Remove</button></div>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(130px,0.7fr) minmax(180px,1.3fr)", gap: 10 }}>
+          <div><label>Action</label><select style={field} value={step.action} onChange={e => updateStep(i, "action", e.target.value)}>{stepTypes.map(t => <option key={t} value={t}>{({visit:"Open page",click:"Click",type:"Enter text",select:"Choose option",wait:"Wait",assert_text:"Check page text",assert_url:"Check URL"})[t]}</option>)}</select></div>
+          {step.action !== "visit" && <div><label>{step.action === "assert_url" ? "Expected URL pattern" : step.action === "wait" ? "CSS selector (optional)" : "CSS selector"}</label><input style={field} value={step.selector || ""} onChange={e => updateStep(i, "selector", e.target.value)} placeholder={step.action === "assert_url" ? "\/dashboard" : step.action === "wait" ? "#loading (optional)" : "#email or button[type=submit]"}/></div>}
+          <div style={{ gridColumn: "1 / -1" }}><label>{step.action === "visit" ? "Page URL or path" : step.action === "click" ? "Value (not required)" : step.action === "wait" ? "Wait duration in milliseconds" : "Text / expected value"}</label><input style={field} value={step.value || ""} onChange={e => updateStep(i, "value", e.target.value)} placeholder={step.action === "visit" ? "/login" : step.action === "wait" ? "1000" : step.action === "click" ? "" : "Enter expected text or value"}/></div>
+          <div style={{ gridColumn: "1 / -1" }}><label>Step note (optional)</label><input style={field} value={step.description || ""} onChange={e => updateStep(i, "description", e.target.value)} placeholder="What should this step verify?"/></div>
+        </div>
+      </div>)}
+      {advanced && <textarea rows="12" value={stepsText} onChange={e => setStepsText(e.target.value)} spellCheck="false"/>}
+      <button type="button" className="secondary full" onClick={() => { if (!advanced) setStepsText(JSON.stringify(steps, null, 2)); else { try { const parsed = JSON.parse(stepsText); if (!Array.isArray(parsed)) throw new Error(); setSteps(parsed); } catch { setMsg("Advanced steps must be a valid JSON array."); return; } } setAdvanced(v => !v); }}><Code2 size={15}/>{advanced ? "Switch to visual step builder" : "Advanced: edit JSON"}</button>
+      <button type="button" className="secondary full" onClick={generate} disabled={!description.trim() || generating}>{generating ? "Generating…" : "Generate steps with AI"}</button>
+      <p className="muted tiny">Supported actions: Open page, Click, Enter text, Choose option, Wait, Check page text and Check URL. Steps run in order.</p>
+      <button className="primary full" disabled={creating}>{creating ? "Creating…" : "Create flow"} <Plus size={16}/></button>
+    </form></div>}
+  </>;
+}

@@ -1,0 +1,68 @@
+name: FlowCheck - Scan after deployment
+
+# This workflow can run on push. For the most reliable result, add the
+# FlowCheck trigger step to the end of your existing deployment workflow.
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flowcheck-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  flowcheck:
+    # Optional: if your deployment is performed by another GitHub Actions
+    # workflow, set FLOWCHECK_DEPLOY_WORKFLOW in repository variables and
+    # use workflow_run in that deployment workflow instead of this standalone
+    # push trigger. See GITHUB-PUSH-INTEGRATION.md.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for deployed website to become available
+        env:
+          SITE_URL: ${{ secrets.FLOWCHECK_SITE_URL }}
+        run: |
+          if [ -z "$SITE_URL" ]; then echo "Missing FLOWCHECK_SITE_URL secret"; exit 1; fi
+          ready=0
+          for attempt in $(seq 1 60); do
+            code=$(curl -L -sS -o /dev/null -w '%{http_code}' --max-time 15 "$SITE_URL" || true)
+            if [ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 400 ] 2>/dev/null; then
+              echo "Website responded with HTTP $code"
+              ready=1
+              break
+            fi
+            echo "Waiting for website (attempt $attempt/60, HTTP ${code:-no response})"
+            sleep 10
+          done
+          if [ "$ready" -ne 1 ]; then echo "Website did not become available within 10 minutes"; exit 1; fi
+
+      - name: Trigger the existing FlowCheck automatic scan
+        env:
+          FLOWCHECK_API_URL: ${{ secrets.FLOWCHECK_API_URL }}
+          FLOWCHECK_SITE_ID: ${{ secrets.FLOWCHECK_SITE_ID }}
+          FLOWCHECK_SECRET: ${{ secrets.FLOWCHECK_WEBHOOK_SECRET }}
+          COMMIT_SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          AUTHOR: ${{ github.actor }}
+        run: |
+          if [ -z "$FLOWCHECK_API_URL" ] || [ -z "$FLOWCHECK_SITE_ID" ] || [ -z "$FLOWCHECK_SECRET" ]; then
+            echo "Missing FlowCheck repository secrets"
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            -X POST "$FLOWCHECK_API_URL/api/integrations/github/push/$FLOWCHECK_SITE_ID" \
+            -H "Content-Type: application/json" \
+            -H "X-FlowCheck-Secret: $FLOWCHECK_SECRET" \
+            --data-binary "$(jq -n \
+              --arg commitSha "$COMMIT_SHA" \
+              --arg branch "$BRANCH" \
+              --arg repository "$REPOSITORY" \
+              --arg message "$COMMIT_MESSAGE" \
+              --arg author "$AUTHOR" \
+              '{commitSha:$commitSha,branch:$branch,repository:$repository,message:$message,author:$author}')"
