@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
-import { Play, Plus, Copy, ArrowLeft, RefreshCw, Trash2, ChevronDown, ShieldCheck, Eye, EyeOff, Code2, ListPlus, ScanSearch } from "lucide-react";
+import { Play, Plus, ArrowLeft, RefreshCw, Trash2, ChevronDown, ShieldCheck, Eye, EyeOff, Code2, ListPlus, ScanSearch, Github, Unplug } from "lucide-react";
 import api from "../services/api";
 
 const blankStep = () => ({ action: "click", selector: "", value: "", description: "" });
@@ -17,12 +17,18 @@ export default function SiteDetail() {
   const [msg, setMsg] = useState(""), [running, setRunning] = useState(""), [scanning, setScanning] = useState(false), [creating, setCreating] = useState(false), [generating, setGenerating] = useState(false), [loading, setLoading] = useState(true);
   const [auth, setAuth] = useState({ enabled: false, loginUrl: "", username: "", password: "", usernameSelector: "", passwordSelector: "", submitSelector: "", successSelector: "", successText: "", successUrl: "" });
   const [authSaved, setAuthSaved] = useState(false), [savingAuth, setSavingAuth] = useState(false), [showPassword, setShowPassword] = useState(false), [showAuthAdvanced, setShowAuthAdvanced] = useState(false);
+  const [githubConnected, setGithubConnected] = useState(false), [githubRepos, setGithubRepos] = useState([]), [selectedRepo, setSelectedRepo] = useState(""), [githubBusy, setGithubBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [sr, fr, ur, ar] = await Promise.all([api.get(`/sites/${id}`), api.get(`/sites/${id}/flows`), api.get("/usage").catch(() => null), api.get(`/sites/${id}/auth-config`).catch(() => null)]);
+      const [sr, fr, ur, ar, gh] = await Promise.all([api.get(`/sites/${id}`), api.get(`/sites/${id}/flows`), api.get("/usage").catch(() => null), api.get(`/sites/${id}/auth-config`).catch(() => null), api.get("/integrations/github/status").catch(() => ({ data: { connected: false } }))]);
       setSite(sr.data); setFlows(Array.isArray(fr.data) ? fr.data : []); setUsage(ur?.data || null);
+      setGithubConnected(Boolean(gh.data.connected));
+      if (gh.data.connected) {
+        const repos = await api.get("/integrations/github/repos").catch(() => ({ data: [] }));
+        setGithubRepos(Array.isArray(repos.data) ? repos.data : []);
+      } else setGithubRepos([]);
       if (ar?.data) { setAuth(a => ({ ...a, ...ar.data, username: "", password: "" })); setAuthSaved(Boolean(ar.data.enabled)); }
     } catch (error) { setMsg(error.response?.data?.message || "Could not load this site."); }
     finally { setLoading(false); }
@@ -62,14 +68,34 @@ export default function SiteDetail() {
     catch (error) { setMsg(error.response?.data?.message || "Could not start run."); if (error.response?.status === 429) await api.get("/usage").then(r => setUsage(r.data)).catch(() => {}); }
     finally { setRunning(""); }
   }
+  async function attachGithubRepository() {
+    if (!selectedRepo || githubBusy) return;
+    const repo = githubRepos.find(item => item.fullName === selectedRepo);
+    if (!repo) return;
+    setGithubBusy(true); setMsg("");
+    try {
+      await api.post(`/sites/${id}/github/connect`, { repoId: repo.id, fullName: repo.fullName });
+      setMsg(`Connected ${repo.fullName}. Pushes to ${repo.defaultBranch} will trigger automatic live scans.`);
+      await load();
+    } catch (error) {
+      setMsg(error.response?.data?.message || "Could not connect this repository.");
+    } finally { setGithubBusy(false); }
+  }
+
+  async function detachGithubRepository() {
+    if (githubBusy || !window.confirm("Stop automatic scans for this GitHub repository?")) return;
+    setGithubBusy(true); setMsg("");
+    try { await api.delete(`/sites/${id}/github/connect`); setMsg("GitHub repository disconnected."); await load(); }
+    catch (error) { setMsg(error.response?.data?.message || "Could not disconnect repository."); }
+    finally { setGithubBusy(false); }
+  }
+
   async function saveAuth(e) {
     e.preventDefault(); setSavingAuth(true); setMsg("");
     try { if (!authSaved && (!auth.username.trim() || !auth.password)) throw new Error("Enter the test username and password before the first save."); const payload = { ...auth }; if (!payload.username) delete payload.username; if (!payload.password) delete payload.password; await api.put(`/sites/${id}/auth-config`, payload); setAuthSaved(Boolean(auth.enabled)); setAuth(a => ({ ...a, username: "", password: "" })); setMsg(auth.enabled ? "Authentication profile saved securely." : "Authentication disabled."); await load(); }
     catch (error) { setMsg(error.response?.data?.message || "Could not save authentication settings."); }
     finally { setSavingAuth(false); }
   }
-  async function copyWebhook() { const url = `${(import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/api$/, "")}/api/webhooks/deploy/${site._id}`; try { await navigator.clipboard.writeText(url); setMsg("Webhook URL copied."); } catch { setMsg(url); } }
-
   if (loading && !site) return <div className="panel">Loading site…</div>;
   if (!site) return <div className="panel"><p>{msg || "Site could not be loaded."}</p><button className="secondary" onClick={load}><RefreshCw size={14}/> Retry</button></div>;
   const field = { width: "100%", marginTop: 6 };
@@ -79,6 +105,32 @@ export default function SiteDetail() {
     <div className="page-heading"><div><div className="eyebrow">AUTONOMOUS DEPLOYMENT TESTING</div><h1>{site.name}</h1><p className="muted">{site.baseUrl}</p></div><div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}><span className={`status large ${site.status || "unknown"}`}><i/>{site.status || "unknown"}</span><button className="primary" onClick={startAutoScan} disabled={scanning}><ScanSearch size={16}/>{scanning?"Queueing scan…":"Run automatic scan"}</button><Link className="secondary" to="/runs">View reports</Link></div></div>
     <div className="panel" style={{marginBottom:16}}><h2>Automatic deployment scan</h2><p className="muted">FlowCheck discovers same-origin pages, checks HTTP responses, maps navigation, inspects forms and controls, checks internal links, and captures browser/network errors. It does not submit forms or perform destructive actions.</p></div>
     {usage && usage.limit !== null && <div className="panel" style={{ marginBottom: 16 }}><div className="section-head"><div><h2>Free plan usage</h2><p className="muted">Weekly browser-flow executions</p></div><b>{usage.executions} / {usage.limit}</b></div><p className="muted">{usage.remaining} executions remaining this week.</p></div>}
+
+    <section className="panel" style={{ marginBottom: 16 }}>
+      <div className="section-head" style={{ alignItems: "center" }}>
+        <div><div className="eyebrow">AUTOMATIC DEPLOYMENT TRIGGER</div><h2 style={{ margin: "4px 0" }}>GitHub repository</h2><p className="muted">Connect this website to the repository that deploys it. FlowCheck registers and secures the webhook automatically.</p></div>
+        {site.githubRepoFullName && <span className="status passed"><i/> Monitoring</span>}
+      </div>
+      {site.githubRepoFullName ? <>
+        <div className="usage-line"><span>Connected repository</span><b>{site.githubRepoFullName}</b></div>
+        <div className="usage-line"><span>Watched branch</span><b>{site.githubBranch || "Default branch"}</b></div>
+        <p className="muted tiny">After a push, FlowCheck waits for the live website to become available and then runs the existing browser scan.</p>
+        <button className="secondary" onClick={detachGithubRepository} disabled={githubBusy}><Unplug size={15}/> {githubBusy ? "Updating…" : "Disconnect repository"}</button>
+      </> : githubConnected ? <>
+        <label htmlFor="github-repository-select">Choose the repository for this website</label>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 6 }}>
+          <select id="github-repository-select" style={{ flex: "1 1 260px" }} value={selectedRepo} onChange={e => setSelectedRepo(e.target.value)}>
+            <option value="">Select a GitHub repository</option>
+            {githubRepos.map(repo => <option key={repo.id} value={repo.fullName}>{repo.fullName}{repo.private ? " · Private" : ""}</option>)}
+          </select>
+          <button className="primary" onClick={attachGithubRepository} disabled={!selectedRepo || githubBusy}><Github size={15}/> {githubBusy ? "Connecting…" : "Enable auto scans"}</button>
+        </div>
+        <p className="muted tiny" style={{ marginTop: 9 }}>No repository secrets or manual webhook setup. You need admin access to the selected repository.</p>
+      </> : <>
+        <p className="muted">Install the FlowCheck GitHub App first. Choose which repositories it can access on GitHub.</p>
+        <Link className="primary" to="/sites"><Github size={15}/> Connect GitHub</Link>
+      </>}
+    </section>
 
     <section className="auth-card">
       <div className="auth-card-head">
@@ -110,7 +162,6 @@ export default function SiteDetail() {
       </form>
     </section>
 
-    <div className="panel webhook-panel"><div><h2>Deploy webhook</h2><p className="muted">Trigger enabled flows after a deployment.</p><code>{(import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/api$/, "")}/api/webhooks/deploy/{site._id}</code></div><button className="secondary" onClick={copyWebhook}><Copy size={15}/> Copy URL</button></div>
     <div className="section-head standalone"><div><h2>Custom test flows</h2><p className="muted">Optional advanced testing for specific business journeys.</p></div><button className="primary" onClick={openBuilder}><Plus size={16}/> Create flow</button></div>
     {msg && <div className="notice">{msg}</div>}
     {flows.length ? flows.map(flow => <div className="flow-row" key={flow._id}><div className="flow-icon"><Play size={16}/></div><div className="flow-info"><b>{flow.name}</b><small>{flow.description || "No description added"}</small></div><span className="muted">{flow.steps?.length || 0} steps</span><button className="secondary" onClick={() => openEdit(flow)}>Edit</button><button className="secondary" onClick={() => run(flow._id)} disabled={Boolean(running)}><Play size={14}/> {running === flow._id ? "Queueing…" : "Run now"}</button></div>) : <div className="panel empty-state"><h3>No flows configured</h3><p>Create your first user journey, then run it against the live site.</p><button className="primary" onClick={openBuilder}><Plus size={16}/> Create flow</button></div>}

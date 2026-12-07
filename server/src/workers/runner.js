@@ -1,4 +1,5 @@
 import { Worker } from "bullmq";
+import axios from "axios";
 import { connection } from "../queues/queue.js";
 import { Flow, Site, Run } from "../models/index.js";
 import { runAgent, runAutoScan } from "../services/agent.js";
@@ -30,10 +31,13 @@ export function startWorker() {
         if (flowId && !flow) throw new Error(`Flow record not found: ${flowId}`);
 
         run.status = "running";
-        run.summary = "Browser agent is executing this flow.";
+        run.summary = job.data?.deploymentTrigger ? "Waiting for the deployed website to become available." : "Browser agent is executing this flow.";
         await run.save();
         publishRun(run.toObject());
 
+        if (job.data?.deploymentTrigger) {
+          await waitForDeployment(site.baseUrl, runId);
+        }
         if (!process.env.AGENT_URL) throw new Error("AGENT_URL is not configured on the backend");
         if (!process.env.AGENT_KEY) throw new Error("AGENT_KEY is not configured on the backend");
 

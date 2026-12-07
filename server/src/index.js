@@ -14,7 +14,7 @@ app.post("/api/webhooks/razorpay",express.raw({type:"application/json"}),async(r
  const event=JSON.parse(req.body.toString());if(event.event==="subscription.charged"||event.event==="payment.captured"){const notes=event.payload?.payment?.entity?.notes||event.payload?.subscription?.entity?.notes;const userId=notes?.userId,plan=notes?.plan;if(userId&&["starter","agency"].includes(plan))await User.findByIdAndUpdate(userId,{plan,subscriptionStatus:"active",billingProvider:"razorpay"});}
  res.json({received:true});
  }catch(e){res.status(400).send("Invalid webhook");}});
-app.use(express.json({limit:"1mb"}));app.use(cookieParser());app.use("/api/auth",rateLimit({windowMs:15*60*1000,limit:30}));app.get("/health",async(req,res)=>{
+app.use(express.json({limit:"1mb",verify:(req,res,buf)=>{req.rawBody=Buffer.from(buf);}}));app.use(cookieParser());app.use("/api/auth",rateLimit({windowMs:15*60*1000,limit:30}));app.get("/health",async(req,res)=>{
  try {
   const [redis,counts]=await Promise.all([connection.ping(),runQueue.getJobCounts("waiting","active","completed","failed","delayed")]);
   res.json({status:"ok",service:"post-deploy-flow-checker",redis,worker:getWorkerStatus(),queue:counts});
