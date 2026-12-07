@@ -12,7 +12,7 @@ r.post("/auth/login",async(req,res)=>{const u=await User.findOne({email:String(r
 
 const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const publicUser = u => ({id:u.id,name:u.name,email:u.email,plan:u.plan,subscriptionStatus:u.subscriptionStatus||"inactive"});
-function issueToken(u){return jwt.sign({id:u.id,role:u.role},process.env.JWT_SECRET,{expiresIn:"15m"});}
+function issueToken(u){return jwt.sign({id:u.id,role:u.role},process.env.JWT_SECRET,{expiresIn:"7d"});}
 r.post("/auth/google",async(req,res)=>{try{
  if(!process.env.GOOGLE_CLIENT_ID) return res.status(503).json({message:"Google OAuth is not configured"});
  const ticket=await googleClient.verifyIdToken({idToken:req.body.credential,audience:process.env.GOOGLE_CLIENT_ID});
@@ -33,8 +33,12 @@ r.post("/auth/reset-password",async(req,res)=>{const token=String(req.body.token
 r.get("/integrations/github/setup",async(req,res)=>{
  const redirect=`${process.env.CLIENT_URL||"http://localhost:5173"}/sites`;
  try{
-  const state=jwt.verify(String(req.query.state||""),process.env.JWT_SECRET);
-  if(state.purpose!=="github-app-install"||!state.userId||!req.cookies?.github_app_install_state||req.cookies.github_app_install_state!==state.nonce)throw new Error("Installation request expired. Please try again.");
+  const stateToken=String(req.query.state||"");
+  if(!stateToken)throw new Error("GitHub did not return the installation state. Start Connect GitHub again.");
+  const state=jwt.verify(stateToken,process.env.JWT_SECRET);
+  const cookieNonce=req.cookies?.github_app_install_state;
+  if(state.purpose!=="github-app-install"||!state.userId||!cookieNonce||cookieNonce!==state.nonce)
+   throw new Error("Installation state could not be verified. Allow cookies for this site and start Connect GitHub again.");
   res.clearCookie("github_app_install_state",{path:"/api/integrations/github/setup"});
   const installationId=Number(req.query.installation_id);
   if(!Number.isSafeInteger(installationId)||installationId<=0)throw new Error("GitHub did not return a valid installation.");
@@ -136,7 +140,16 @@ r.get("/integrations/github/connect",async(req,res)=>{
    return res.status(503).json({message:"GitHub connection is being configured by FlowCheck. Please try again later."});
   const nonce=crypto.randomBytes(16).toString("hex");
   const state=jwt.sign({purpose:"github-app-install",userId:req.user.id,nonce},process.env.JWT_SECRET,{expiresIn:"10m"});
-  res.cookie("github_app_install_state",nonce,{httpOnly:true,secure:process.env.NODE_ENV==="production",sameSite:"lax",maxAge:10*60*1000,path:"/api/integrations/github/setup"});
+  // The install URL is opened on github.com after this API request originates
+  // from the separate Vercel frontend. The callback is a cross-site top-level
+  // navigation, so this short-lived state cookie must use SameSite=None + Secure.
+  res.cookie("github_app_install_state",nonce,{
+   httpOnly:true,
+   secure:true,
+   sameSite:"none",
+   maxAge:10*60*1000,
+   path:"/api/integrations/github/setup"
+  });
   res.json({url:`https://github.com/apps/${encodeURIComponent(slug)}/installations/new?state=${encodeURIComponent(state)}`});
  }catch(e){res.status(500).json({message:"Could not start GitHub installation"});}
 });

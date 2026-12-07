@@ -1,4 +1,9 @@
-import "dotenv/config";import express from "express";import cors from "cors";import helmet from "helmet";import cookieParser from "cookie-parser";import rateLimit from "express-rate-limit";import connectDB from "./config/db.js";import routes from "./routes/api.js";import { startWorker, getWorkerStatus } from "./workers/runner.js";import { connection, runQueue } from "./queues/queue.js";import Stripe from "stripe";import crypto from "node:crypto";import {User} from "./models/index.js";import {createServer} from "node:http";import {attachLive} from "./services/live.js";const app=express();app.use(helmet());app.use(cors({origin:(process.env.CLIENT_URL||"http://localhost:5173").split(","),credentials:true}));
+import "dotenv/config";import express from "express";import cors from "cors";import helmet from "helmet";import cookieParser from "cookie-parser";import rateLimit from "express-rate-limit";import connectDB from "./config/db.js";import routes from "./routes/api.js";import { startWorker, getWorkerStatus } from "./workers/runner.js";import { connection, runQueue } from "./queues/queue.js";import Stripe from "stripe";import crypto from "node:crypto";import {User} from "./models/index.js";import {createServer} from "node:http";import {attachLive} from "./services/live.js";const app=express();
+// Render terminates TLS and forwards the original client address.
+app.set("trust proxy",1);
+app.use(helmet());
+const allowedOrigins=(process.env.CLIENT_URL||"http://localhost:5173").split(",").map(value=>value.trim()).filter(Boolean);
+app.use(cors({origin:allowedOrigins,credentials:true}));
 // Payment webhooks must receive the unmodified request body for signature verification.
 app.post("/api/webhooks/stripe",express.raw({type:"application/json"}),async(req,res)=>{try{
  if(!process.env.STRIPE_SECRET_KEY||!process.env.STRIPE_WEBHOOK_SECRET)return res.status(503).send("Stripe webhook is not configured");
