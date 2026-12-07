@@ -10,6 +10,46 @@ import { sendRunEmail } from "../services/runEmail.js";
 let worker;
 let started = false;
 
+// Wait until the newly deployed site responds before starting browser automation.
+// A 4xx response still proves that the host is reachable; 5xx/network errors are retried.
+async function waitForDeployment(siteUrl, runId, {
+  timeoutMs = Number(process.env.DEPLOYMENT_WAIT_TIMEOUT_MS || 5 * 60 * 1000),
+  intervalMs = Number(process.env.DEPLOYMENT_WAIT_INTERVAL_MS || 10 * 1000),
+  requestTimeoutMs = Number(process.env.DEPLOYMENT_PROBE_TIMEOUT_MS || 15 * 1000),
+} = {}) {
+  const target = String(siteUrl || '').trim();
+  if (!target) throw new Error('Cannot wait for deployment: site URL is missing.');
+
+  const startedAt = Date.now();
+  let lastFailure = 'No response received';
+
+  while (Date.now() - startedAt < timeoutMs) {
+    try {
+      const response = await axios.get(target, {
+        timeout: requestTimeoutMs,
+        maxRedirects: 5,
+        validateStatus: () => true,
+        headers: { 'User-Agent': 'FlowCheck-Deployment-Probe/1.0' },
+      });
+
+      if (response.status < 500) {
+        console.log(`[worker] deployment is reachable for run ${runId} (HTTP ${response.status})`);
+        return { status: response.status, url: response.request?.res?.responseUrl || target };
+      }
+
+      lastFailure = `HTTP ${response.status}`;
+    } catch (error) {
+      lastFailure = error.code || error.message || 'Network request failed';
+    }
+
+    const remaining = timeoutMs - (Date.now() - startedAt);
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)));
+  }
+
+  throw new Error(`Deployment did not become reachable within ${Math.round(timeoutMs / 1000)} seconds. Last check: ${lastFailure}`);
+}
+
 export function startWorker() {
   if (started) return worker;
   started = true;
